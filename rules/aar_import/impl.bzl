@@ -440,7 +440,14 @@ def _collect_proguard(
     args.add("--input_aar", aar)
     args.add("--output_proguard_file", out_proguard)
     if extract_r8_rules and _acls.use_r8(str(ctx.label)):
+        r8_version = _get_android_toolchain(ctx).r8_version
+        _utils.validate_r8_version(
+            r8_version,
+            "aar_import_extract_r8_rules is enabled (it gates " +
+            "META-INF/com.android.tools/ rule directories in classes.jar)",
+        )
         args.add("--extract_r8_rules")
+        args.add("--r8_version", r8_version)
     ctx.actions.run(
         executable = aar_embedded_proguard_extractor,
         arguments = [args],

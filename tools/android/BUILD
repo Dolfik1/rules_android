@@ -450,7 +450,6 @@ py_binary(
     visibility = ["//visibility:public"],
     deps = [
         ":json_worker_wrapper",
-        ":junction_lib",
         ":proguard_extractor_lib",
         "@py_absl//absl:app",
     ],

@@ -84,23 +84,70 @@ def process_r8(ctx, validation_ctx, jvm_ctx, packaged_resources_ctx, build_info_
     proguard_specs = proguard.get_proguard_specs(ctx, packaged_resources_ctx.resource_proguard_config)
     desugared_lib_config = ctx.file._desugared_lib_config
 
-    # Optionally extract proguard specs embedded in the deploy JAR (META-INF/proguard/
-    # and META-INF/com.android.tools/) so they are passed to R8.
+    # Optionally select embedded shrinker rules using AGP's per-archive semantics.
+    # Selection must run on the per-library jars (the same set that composes the
+    # deploy jar) BEFORE the merge, because merging into one archive destroys the
+    # per-archive provenance the algorithm depends on. The merged deploy jar copy
+    # handed to R8 is then stripped of embedded rule entries so R8's own
+    # (per-merged-archive, incorrect) extractor cannot re-add them.
+    r8_program_jar = deploy_jar
     if _flags.get(ctx).r8_extract_embedded_proguard_specs:
+        r8_version = get_android_toolchain(ctx).r8_version
+        utils.validate_r8_version(
+            r8_version,
+            "r8_extract_embedded_proguard_specs is enabled (it gates " +
+            "META-INF/com.android.tools/ rule directories)",
+        )
+
+        # Same jar set as create_deploy_jar above (class_jar carries no rules;
+        # harmless to include).
+        program_jars = depset(
+            direct = jvm_ctx.java_info.runtime_output_jars + [packaged_resources_ctx.class_jar],
+            transitive = [jvm_ctx.java_info.transitive_runtime_jars],
+        )
+
         jar_embedded_proguard = ctx.actions.declare_file(ctx.label.name + "_jar_embedded_proguard.pro")
-        jar_extractor_args = ctx.actions.args()
-        jar_extractor_args.add("--input_jar", deploy_jar)
-        jar_extractor_args.add("--output_proguard_file", jar_embedded_proguard)
+        selection_manifest = ctx.actions.declare_file(ctx.label.name + "_proguard_selection_manifest.txt")
+
+        extractor_args = ctx.actions.args()
+        extractor_args.add("--r8_version", r8_version)
+        extractor_args.add("--output_proguard_file", jar_embedded_proguard)
+        extractor_args.add("--output_manifest", selection_manifest)
+
+        # The transitive jar set is large, so pass it via a params file.
+        program_jars_args = ctx.actions.args()
+        program_jars_args.add_all(program_jars)
+        program_jars_args.use_param_file("--input_jars_params=%s", use_always = True)
+        program_jars_args.set_param_file_format("multiline")
+
         ctx.actions.run(
             executable = get_android_toolchain(ctx).jar_embedded_proguard_extractor.files_to_run,
-            arguments = [jar_extractor_args],
-            inputs = [deploy_jar],
-            outputs = [jar_embedded_proguard],
+            arguments = [extractor_args, program_jars_args],
+            inputs = program_jars,
+            outputs = [jar_embedded_proguard, selection_manifest],
             mnemonic = "JarEmbeddedProguardExtractor",
-            progress_message = "Extracting proguard specs from deploy jar for %{label}",
+            progress_message = "Selecting embedded proguard specs for %{label}",
             toolchain = None,
         )
         proguard_specs = proguard_specs + [jar_embedded_proguard]
+
+        # Strip embedded rule entries from the deploy jar copy fed to R8. The
+        # original deploy jar is left untouched for its other consumers
+        # (pre_dex_jar, resource extraction, baseline profiles).
+        stripped_deploy_jar = ctx.actions.declare_file(ctx.label.name + "_deploy_stripped.jar")
+        strip_args = ctx.actions.args()
+        strip_args.add("--strip_jar", deploy_jar)
+        strip_args.add("--strip_output", stripped_deploy_jar)
+        ctx.actions.run(
+            executable = get_android_toolchain(ctx).jar_embedded_proguard_extractor.files_to_run,
+            arguments = [strip_args],
+            inputs = [deploy_jar],
+            outputs = [stripped_deploy_jar],
+            mnemonic = "StripEmbeddedProguard",
+            progress_message = "Stripping embedded proguard specs from R8 input for %{label}",
+            toolchain = None,
+        )
+        r8_program_jar = stripped_deploy_jar
 
     # Get min SDK version from attribute, manifest_values, or depot floor
     effective_min_sdk = min_sdk_version.DEPOT_FLOOR
@@ -125,10 +172,10 @@ def process_r8(ctx, validation_ctx, jvm_ctx, packaged_resources_ctx, build_info_
     args.add_all(proguard_specs, before_each = "--pg-conf")
     args.add("--lib", android_jar)
     args.add_all(neverlink_jars, before_each = "--lib")
-    args.add(deploy_jar)  # jar to optimize + desugar + dex
+    args.add(r8_program_jar)  # jar to optimize + desugar + dex
     args.add("--pg-map-output", proguard_mappings_output_file)
 
-    r8_inputs = [android_jar, deploy_jar] + proguard_specs
+    r8_inputs = [android_jar, r8_program_jar] + proguard_specs
     if ctx.fragments.android.desugar_java8_libs and desugared_lib_config:
         args.add("--desugared-lib", desugared_lib_config)
         r8_inputs.append(desugared_lib_config)

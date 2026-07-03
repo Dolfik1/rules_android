@@ -98,8 +98,12 @@ def define_flags():
     flags.DEFINE_bool(
         name = "r8_extract_embedded_proguard_specs",
         default = False,
-        description = "When enabled, R8 extracts embedded proguard specs from META-INF/proguard/ " +
-                      "and META-INF/com.android.tools/ in the deploy JAR and passes them to R8.",
+        description = "When enabled, the build selects embedded shrinker rules from the " +
+                      "per-library jars using AGP's per-archive semantics (version-gated " +
+                      "META-INF/com.android.tools/ union; else legacy META-INF/proguard/), " +
+                      "passes the selection to R8, and strips embedded rule entries from " +
+                      "R8's program input. When disabled, R8 runs its own extraction on the " +
+                      "merged deploy jar unmodified.",
     )
 
     flags.DEFINE_bool(

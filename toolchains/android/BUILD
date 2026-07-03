@@ -21,6 +21,10 @@ toolchain_type(
 # Default Android Toolchain
 android_toolchain(
     name = "android_default",
+    # Must match the com.android.tools:r8 version pinned in MODULE.bazel
+    # (and defs.bzl). Update both together when upgrading R8; this value gates
+    # embedded META-INF/com.android.tools/ shrinker-rule config directories.
+    r8_version = "9.1.31",
     visibility = ["//visibility:public"],
 )
 

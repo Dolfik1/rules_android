@@ -39,21 +39,32 @@ flags.mark_flag_as_required("output_proguard_file")
 flags.DEFINE_boolean(
     "extract_r8_rules", False, "Also extract R8-targeted rules from classes.jar"
 )
+flags.DEFINE_string(
+    "r8_version",
+    None,
+    "Running R8 version used to gate config directories inside classes.jar. "
+    "Required when --extract_r8_rules is set.",
+)
 
 
 # Attempt to extract proguard spec from AAR. If the file doesn't exist, an empty
 # proguard spec file will be created
-def ExtractEmbeddedProguard(aar, output, extract_r8_rules=False):
+def ExtractEmbeddedProguard(aar, output, extract_r8_rules=False,
+                            r8_version=None):
   if extract_r8_rules:
-    proguard_extractor_lib.ExtractEmbeddedProguardFromAar(aar, output)
+    if not r8_version:
+      raise app.UsageError("--r8_version is required with --extract_r8_rules")
+    proguard_extractor_lib.ExtractEmbeddedProguardFromAar(
+        aar, output, r8_version
+    )
   else:
     proguard_extractor_lib.ExtractEmbeddedProguardFromAarLegacy(aar, output)
 
 
-def _Main(input_aar, output_proguard_file, extract_r8_rules):
+def _Main(input_aar, output_proguard_file, extract_r8_rules, r8_version):
   with zipfile.ZipFile(input_aar, "r") as aar:
     with open(output_proguard_file, "wb") as output:
-      ExtractEmbeddedProguard(aar, output, extract_r8_rules)
+      ExtractEmbeddedProguard(aar, output, extract_r8_rules, r8_version)
 
 
 def main(unused_argv):
@@ -71,9 +82,15 @@ def main(unused_argv):
             os.path.join(aar_junc, os.path.basename(aar_long)),
             os.path.join(proguard_junc, os.path.basename(proguard_long)),
             FLAGS.extract_r8_rules,
+            FLAGS.r8_version,
         )
   else:
-    _Main(FLAGS.input_aar, FLAGS.output_proguard_file, FLAGS.extract_r8_rules)
+    _Main(
+        FLAGS.input_aar,
+        FLAGS.output_proguard_file,
+        FLAGS.extract_r8_rules,
+        FLAGS.r8_version,
+    )
 
 
 if __name__ == "__main__":

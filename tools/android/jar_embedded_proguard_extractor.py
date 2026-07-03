@@ -12,59 +12,94 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""A tool for extracting proguard spec files from a JAR."""
+"""A tool for selecting embedded proguard/R8 rules across many JARs.
+
+Two modes:
+
+  * Extraction (default): given a params file listing per-library JARs and the
+    running R8 version, apply AGP's per-archive rule selection and write a
+    merged .pro plus a selection manifest.
+  * Strip (--strip_jar/--strip_output): copy a JAR with all embedded rule
+    entries (META-INF/proguard/, META-INF/com.android.tools/) removed, so it
+    can be handed to R8 without R8's own (per-merged-archive, incorrect)
+    extractor firing.
+
+Windows MAX_PATH junction handling is intentionally not applied to the
+multi-JAR extraction path (the JAR set arrives via a params file of exec
+paths); it is retained only where a single path is handled.
+"""
 
 from __future__ import absolute_import
 from __future__ import division
 from __future__ import print_function
-
-import os
-import zipfile
 
 # Do not edit this line. Copybara replaces it with PY2 migration helper.
 from absl import app
 from absl import flags
 
 from tools.android import json_worker_wrapper
-from tools.android import junction
 from tools.android import proguard_extractor_lib
 
 FLAGS = flags.FLAGS
 
-flags.DEFINE_string("input_jar", None, "Input JAR")
-flags.mark_flag_as_required("input_jar")
 flags.DEFINE_string(
-    "output_proguard_file", None, "Output parameter file for proguard"
+    "input_jars_params",
+    None,
+    "Params file listing input JARs to select rules from, one path per line.",
 )
-flags.mark_flag_as_required("output_proguard_file")
+flags.DEFINE_string(
+    "output_proguard_file", None, "Output file for the selected proguard rules."
+)
+flags.DEFINE_string(
+    "output_manifest", None, "Output file for the selection manifest."
+)
+flags.DEFINE_string(
+    "r8_version", None, "Running R8 version used to gate config directories."
+)
+flags.DEFINE_string(
+    "strip_jar", None, "Strip mode: JAR to copy with embedded rules removed."
+)
+flags.DEFINE_string(
+    "strip_output", None, "Strip mode: output path for the stripped JAR."
+)
 
 
-def ExtractEmbeddedProguard(jar, output):
-  """Extract proguard specs from a JAR file."""
-  proguard_extractor_lib.ExtractEmbeddedProguardFromJar(jar, output)
+def _ReadJarList(params_path):
+  with open(params_path, "r") as f:
+    return [line.strip() for line in f if line.strip()]
 
 
-def _Main(input_jar, output_proguard_file):
-  with zipfile.ZipFile(input_jar, "r") as jar:
-    with open(output_proguard_file, "wb") as output:
-      ExtractEmbeddedProguard(jar, output)
+def _ExtractMain(input_jars_params, r8_version, output_proguard_file,
+                 output_manifest):
+  jar_paths = _ReadJarList(input_jars_params)
+  with open(output_proguard_file, "wb") as output:
+    with open(output_manifest, "w") as manifest:
+      proguard_extractor_lib.SelectAndEmitFromJars(
+          jar_paths, r8_version, output, manifest
+      )
+
+
+def _StripMain(strip_jar, strip_output):
+  proguard_extractor_lib.StripEmbeddedRules(strip_jar, strip_output)
 
 
 def main(unused_argv):
-  if os.name == "nt":
-    jar_long = os.path.abspath(FLAGS.input_jar)
-    proguard_long = os.path.abspath(FLAGS.output_proguard_file)
+  if FLAGS.strip_jar:
+    if not FLAGS.strip_output:
+      raise app.UsageError("--strip_output is required with --strip_jar")
+    _StripMain(FLAGS.strip_jar, FLAGS.strip_output)
+    return
 
-    with junction.TempJunction(os.path.dirname(jar_long)) as jar_junc:
-      with junction.TempJunction(
-          os.path.dirname(proguard_long)
-      ) as proguard_junc:
-        _Main(
-            os.path.join(jar_junc, os.path.basename(jar_long)),
-            os.path.join(proguard_junc, os.path.basename(proguard_long)),
-        )
-  else:
-    _Main(FLAGS.input_jar, FLAGS.output_proguard_file)
+  for required in ("input_jars_params", "r8_version", "output_proguard_file",
+                   "output_manifest"):
+    if not getattr(FLAGS, required):
+      raise app.UsageError("--%s is required in extraction mode" % required)
+  _ExtractMain(
+      FLAGS.input_jars_params,
+      FLAGS.r8_version,
+      FLAGS.output_proguard_file,
+      FLAGS.output_manifest,
+  )
 
 
 if __name__ == "__main__":

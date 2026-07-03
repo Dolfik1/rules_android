@@ -232,6 +232,13 @@ _ATTRS = dict(
         executable = True,
         allow_files = True,
     ),
+    # The R8 version string (e.g. "9.1.31") backing the `r8` tool above. Used to
+    # version-gate embedded META-INF/com.android.tools/ shrinker-rule config
+    # directories. Left empty by default on purpose: the value must be set at the
+    # toolchain instantiation site, next to the R8 pin, so an R8 upgrade is not
+    # silently missed. When r8_extract_embedded_proguard_specs (or aar_import's
+    # extract_r8_rules) is enabled, an empty/unparseable value fails at analysis.
+    r8_version = attr.string(),
     resource_shrinker = attr.label(
         cfg = "exec",
         default = "//tools/android:resource_shrinker_deploy.jar",

@@ -421,6 +421,27 @@ VALIDATION_OUT={validation_out}
 def get_android_toolchain(ctx):
     return ctx.toolchains[ANDROID_TOOLCHAIN_TYPE]
 
+def _validate_r8_version(version, reason):
+    """Fails at analysis time unless `version` is a usable R8 version string.
+
+    Enforces that the toolchain's r8_version is set and has a parseable numeric
+    base (mirroring the Python-side parser), so embedded-rule version gating
+    cannot silently degrade. `reason` explains why the version is needed.
+
+    Args:
+      version: the toolchain r8_version string.
+      reason: human-readable explanation appended to the failure message.
+    """
+    base = version.split("-")[0] if version else ""
+    parts = base.split(".") if base else []
+    parseable = bool(parts) and all([p.isdigit() for p in parts])
+    if not parseable:
+        fail(
+            "r8_version must be set to a valid version (e.g. \"9.1.31\") on the " +
+            "android toolchain when " + reason + "; got \"" + version + "\". " +
+            "Set it at the toolchain instantiation site next to the R8 pin.",
+        )
+
 def get_android_sdk(ctx):
     return ctx.toolchains[ANDROID_SDK_TOOLCHAIN_TYPE].android_sdk_info
 
@@ -465,6 +486,7 @@ utils = struct(
     list_or_depset_to_list = _list_or_depset_to_list,
     add_cls_prefix = _add_cls_prefix,
     get_cls = _get_cls,
+    validate_r8_version = _validate_r8_version,
 )
 
 log = struct(
