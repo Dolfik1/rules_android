@@ -45,6 +45,8 @@ EXCLUDED_EXTENSIONS = (
     '~',  # backup files
     '/',  # empty directory entries
     '.autodepsmetadata.pb',  # auto deps metadata
+    '.knm',  # Kotlin/Native klib linkdata metadata (KMP)
+    '.kotlin_metadata',  # Kotlin Multiplatform/common metadata
 )
 
 EXCLUDED_FILENAMES = (
@@ -54,13 +56,16 @@ EXCLUDED_FILENAMES = (
     'overview.html',  # Javadoc
     'protobuf.meta',  # protocol buffer metadata
     'flags.xml',  # Google flags metadata
+    'license.txt',
+    'notice.txt',
 )
 
 EXCLUDED_DIRECTORIES = (
     'cvs',  # CVS repository files
     '.svn',  # SVN repository files
     'sccs',  # SourceSafe repository files
-    'meta-inf'  # jar metadata
+    'meta-inf',  # jar metadata
+    'linkdata',  # Kotlin Multiplatform klib linkdata (commonMain/.../linkdata/*)
 )
 
 
