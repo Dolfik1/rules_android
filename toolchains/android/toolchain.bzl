@@ -300,6 +300,28 @@ _ATTRS = dict(
         default = Label("//tools/android:build_java8_legacy_dex"),
         executable = True,
     ),
+    l8 = attr.label(
+        cfg = "exec",
+        default = Label("//tools/android:l8_deploy.jar"),
+        executable = True,
+        allow_files = True,
+    ),
+    tracereferences = attr.label(
+        cfg = "exec",
+        default = Label("//tools/android:tracereferences_deploy.jar"),
+        executable = True,
+        allow_files = True,
+    ),
+    desugar_jdk_libs_all = attr.label(
+        allow_single_file = True,
+        cfg = "exec",
+        default = Label("//tools/android:desugar_jdk_libs_all"),
+    ),
+    desugared_jdk_libs_jar = attr.label(
+        allow_single_file = True,
+        cfg = "exec",
+        default = Label("//tools/android:desugared_jdk_libs_jar"),
+    ),
     dex_list_obfuscator = attr.label(
         cfg = "exec",
         default = "//tools/android:dex_list_obfuscator",

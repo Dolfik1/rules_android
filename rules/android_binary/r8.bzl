@@ -129,7 +129,8 @@ def process_r8(ctx, validation_ctx, jvm_ctx, packaged_resources_ctx, build_info_
     args.add("--pg-map-output", proguard_mappings_output_file)
 
     r8_inputs = [android_jar, deploy_jar] + proguard_specs
-    if ctx.fragments.android.desugar_java8_libs and desugared_lib_config:
+    desugar_core_libs = ctx.fragments.android.desugar_java8_libs and desugared_lib_config
+    if desugar_core_libs:
         args.add("--desugared-lib", desugared_lib_config)
         r8_inputs.append(desugared_lib_config)
 
@@ -147,18 +148,111 @@ def process_r8(ctx, validation_ctx, jvm_ctx, packaged_resources_ctx, build_info_
 
     # When R8 runs with --desugared-lib, it rewrites java.* API calls to j$.*
     # backport references, but does NOT include the j$.* implementation classes
-    # in its output. Append the prebuilt desugared library DEX so the j$.*
-    # classes are available at runtime.
-    if ctx.fragments.android.desugar_java8_libs and desugared_lib_config:
+    # in its output. Reproduce AGP's R8 -> TraceReferences -> L8 pipeline: trace
+    # which j$.* APIs the optimized app reaches, shrink the desugared library to
+    # just those with L8, and append the result. Previously the full prebuilt
+    # java8_legacy_dex was appended wholesale, bundling the entire j$.* runtime.
+    if desugar_core_libs:
         final_classes_dex_zip = ctx.actions.declare_file(ctx.label.name + "_final_dexes.zip")
-        java8_legacy_dex = utils.only(
-            get_android_toolchain(ctx).java8_legacy_dex.files.to_list(),
+
+        # 1. Trace the j$.* references of the optimized app (R8's dex output) against the
+        # desugared library to produce L8 keep rules. R8 9.x no longer emits these itself
+        # (--desugared-lib-pg-conf-output was removed), so we use TraceReferences, the
+        # R8-sanctioned replacement (and what AGP uses).
+        desugared_lib_keep = ctx.actions.declare_file(ctx.label.name + "_l8_keep.pgcfg")
+        desugared_jdk_libs_jar = utils.only(
+            get_android_toolchain(ctx).desugared_jdk_libs_jar.files.to_list(),
         )
+        trace_args = ctx.actions.args()
+        trace_args.add("--keep-rules")
+
+        # --lib must be the SAME library set R8 received (android.jar plus the app's
+        # compile-time/neverlink libraries), NOT android.jar alone. A j$.* keep is emitted
+        # only when resolution succeeds onto the target holder; if a j$.* member is reachable
+        # only through a dependency class missing from --lib, resolution fails and that keep
+        # is silently dropped (the --map-diagnostics downgrade below would hide that, not
+        # recover it). The app's runtime classes are already in the traced source (R8's dex
+        # output), so android.jar + the neverlink jars complete the resolution view.
+        trace_args.add("--lib", android_jar)
+        trace_args.add_all(neverlink_jars, before_each = "--lib")
+        trace_args.add("--target", desugared_jdk_libs_jar)
+        trace_args.add("--source", dexes_zip)
+
+        # References to classes genuinely outside the library set (e.g. optional third-party
+        # deps) raise MissingDefinitionsDiagnostic; downgrade to warning so the trace
+        # completes. Safe only because --lib is complete above: the keep file is written
+        # before this fires and every resolvable j$.* reference is still kept.
+        trace_args.add("--map-diagnostics:MissingDefinitionsDiagnostic", "error")
+        trace_args.add("warning")
+        trace_args.add("--output", desugared_lib_keep)
+        java.run(
+            ctx = ctx,
+            host_javabase = common.get_host_javabase(ctx),
+            executable = get_android_toolchain(ctx).tracereferences.files_to_run,
+            arguments = [trace_args],
+            inputs = depset([android_jar, desugared_jdk_libs_jar, dexes_zip], transitive = [neverlink_jars]),
+            outputs = [desugared_lib_keep],
+            mnemonic = "TraceDesugaredLibRefs",
+            progress_message = "Tracing core library desugaring references for %{label}",
+        )
+
+        # 2. Shrink the desugared library to the traced keep set with L8 and dex it.
+        shrunk_desugar_lib_dex = ctx.actions.declare_file(ctx.label.name + "_desugared_lib.dex.zip")
+        desugar_jdk_libs_all = utils.only(
+            get_android_toolchain(ctx).desugar_jdk_libs_all.files.to_list(),
+        )
+
+        # Keep the desugared library's class names readable. L8 runs R8 internally with
+        # minification on, which would rename the j$.* classes not named by the keep rules
+        # (library internals) to a/b/c. The existing R8 path appends the prebuilt
+        # java8_legacy_dex built with D8 (no minification), so internal j$.* frames are
+        # readable today; minifying them here would be an unrelated behavior change with no
+        # mapping surfaced to deobfuscate. (App-reached classes keep their names regardless,
+        # via the trace keep rules.) Matching minified AGP -- obfuscate + surfaced mapping --
+        # is left as a follow-up. -dontobfuscate disables renaming only, not tree-shaking.
+        l8_keep_names = ctx.actions.declare_file(ctx.label.name + "_l8_keep_names.pgcfg")
+        ctx.actions.write(l8_keep_names, "-dontobfuscate\n")
+
+        l8_args = ctx.actions.args()
+        l8_args.add("--release")
+
+        # Use the binary's effective min SDK (not the clamped depot floor that the prebuilt
+        # java8_legacy_dex was baked with), so the appended j$.* DEX matches the app DEX.
+        l8_args.add("--min-api", effective_min_sdk)
+        l8_args.add("--lib", android_jar)
+
+        # L8 applies the config's internal shrinker_config keep rules itself, so the static
+        # minify_desugar_jdk_libs.pgcfg the legacy (R8-based) path needs is not required here.
+        l8_args.add("--desugared-lib", desugared_lib_config)
+        l8_args.add("--pg-conf", desugared_lib_keep)
+        l8_args.add("--pg-conf", l8_keep_names)
+
+        # The desugared library references its own conversion classes in ways L8 reports as
+        # missing-definition errors; downgrade them to warnings (as the legacy path does).
+        l8_args.add("--map-diagnostics:MissingDefinitionsDiagnostic", "error")
+        l8_args.add("warning")
+        l8_args.add("--output", shrunk_desugar_lib_dex)
+
+        # Input is the merged library (desugar_jdk_libs + configuration jar); the configuration
+        # jar supplies the conversion classes L8 needs to resolve references.
+        l8_args.add(desugar_jdk_libs_all)
+        java.run(
+            ctx = ctx,
+            host_javabase = common.get_host_javabase(ctx),
+            executable = get_android_toolchain(ctx).l8.files_to_run,
+            arguments = [l8_args],
+            inputs = [android_jar, desugared_lib_config, desugared_lib_keep, l8_keep_names, desugar_jdk_libs_all],
+            outputs = [shrunk_desugar_lib_dex],
+            mnemonic = "L8ShrinkDesugarLib",
+            jvm_flags = ["-Xmx8G"],
+            progress_message = "Shrinking core library desugaring runtime for %{label}",
+        )
+
         _dex.append_desugar_dexes(
             ctx,
             output = final_classes_dex_zip,
             input = dexes_zip,
-            dexes = [java8_legacy_dex],
+            dexes = [shrunk_desugar_lib_dex],
             dex_zips_merger = get_android_toolchain(ctx).dex_zips_merger.files_to_run,
         )
 
