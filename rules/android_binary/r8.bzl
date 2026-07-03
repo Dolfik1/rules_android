@@ -269,6 +269,19 @@ def process_resource_shrinking_r8(ctx, r8_ctx, packaged_resources_ctx, **_unused
         toolchain = ANDROID_TOOLCHAIN_TYPE,
     )
 
+    optimized_resource_output = _resources.optimize(
+        ctx,
+        resources_apk = resource_apk_shrunk,
+        resource_optimization_config = None,
+        is_resource_shrunk = True,
+        enable_sparse_encoding = ctx.attr.enable_sparse_encoding,
+        aapt = android_toolchain.aapt2.files_to_run,
+        busybox = android_toolchain.android_resources_busybox.files_to_run,
+        host_javabase = common.get_host_javabase(ctx),
+    )
+    if optimized_resource_output.resources_apk:
+        resource_apk_shrunk = optimized_resource_output.resources_apk
+
     return ProviderInfo(
         name = "resource_shrinking_r8_ctx",
         value = struct(
